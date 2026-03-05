@@ -1,0 +1,321 @@
+# GNR629 Project 1 — Database Setup (Urban Areas Domain)
+
+> **Domain:** Urban Areas · **Goal:** Urban land use and infrastructure analysis
+
+---
+
+## Overview of What We'll Set Up
+
+| Layer | Type | Source | Stored In |
+|---|---|---|---|
+| Admin boundaries (country/state) | Vector (Polygon) | Natural Earth | PostGIS → GeoServer |
+| Roads / transport network | Vector (Line) | Natural Earth | PostGIS → GeoServer |
+| Urban areas / populated places | Vector (Point/Polygon) | Natural Earth | PostGIS → GeoServer |
+| Custom points of interest | Vector (Point) | You create (CSV) | PostGIS → GeoServer |
+| DEM / Elevation raster | Raster (GeoTIFF) | SRTM (USGS) | GeoServer (file) |
+
+---
+
+## Part A: Create the Database
+
+Open a terminal and run these commands **one by one**:
+
+### A1. Create database user
+
+```bash
+sudo -u postgres createuser -P gnr_user
+```
+- It will ask you to set a password. Use something simple like `gnr629pass`
+- Remember this password — you'll need it for GeoServer connection
+
+### A2. Create the database
+
+```bash
+sudo -u postgres createdb -O gnr_user gnr629_project
+```
+
+### A3. Enable PostGIS extensions
+
+```bash
+sudo -u postgres psql -d gnr629_project -c "CREATE EXTENSION IF NOT EXISTS postgis;"
+sudo -u postgres psql -d gnr629_project -c "CREATE EXTENSION IF NOT EXISTS postgis_raster;"
+```
+
+### A4. Verify PostGIS is working
+
+```bash
+sudo -u postgres psql -d gnr629_project -c "SELECT PostGIS_full_version();"
+```
+
+You should see output mentioning `POSTGIS="3.6.2"`.
+
+### A5. Grant permissions
+
+```bash
+sudo -u postgres psql -d gnr629_project -c "GRANT ALL ON SCHEMA public TO gnr_user;"
+sudo -u postgres psql -d gnr629_project -c "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO gnr_user;"
+```
+
+---
+
+## Part B: Download Urban Area Data
+
+### B1. Create a data directory
+
+```bash
+mkdir -p ~/Desktop/acads/Sem06/GNR629/project/data
+cd ~/Desktop/acads/Sem06/GNR629/project/data
+```
+
+### B2. Download Natural Earth Vector Data (free, no login required)
+
+These are high-quality public domain vector datasets perfect for urban analysis:
+
+```bash
+# 1. Admin boundaries (countries + states) — 10m resolution
+wget https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_0_countries.zip
+wget https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_1_states_provinces.zip
+
+# 2. Populated places (cities/towns as points)
+wget https://naciscdn.org/naturalearth/10m/cultural/ne_10m_populated_places.zip
+
+# 3. Urban areas (built-up area polygons)
+wget https://naciscdn.org/naturalearth/10m/cultural/ne_10m_urban_areas.zip
+
+# 4. Roads
+wget https://naciscdn.org/naturalearth/10m/cultural/ne_10m_roads.zip
+```
+
+### B3. Unzip all downloaded files
+
+```bash
+# Unzip each file into its own directory
+for f in *.zip; do
+    dirname="${f%.zip}"
+    mkdir -p "$dirname"
+    unzip -o "$f" -d "$dirname"
+done
+```
+
+### B4. Download a Raster Layer (DEM — SRTM Elevation)
+
+> **Note:** SRTM data from USGS Earth Explorer requires a free account. 
+> An easier alternative is to download from this direct source:
+
+```bash
+# Download SRTM 90m DEM for India region (tile covering approx Mumbai/Pune area)
+# srtm_54_08 covers roughly 70E-75E, 15N-20N (Western India)
+wget https://srtm.csi.cgiar.org/wp-content/uploads/files/srtm_5x5/TIFF/srtm_54_08.zip
+
+# Unzip
+mkdir -p srtm_dem
+unzip srtm_54_08.zip -d srtm_dem
+```
+
+> If this specific tile doesn't match your area of interest, you can browse tiles at:
+> https://srtm.csi.cgiar.org/srtmdata/
+> Choose the tile that covers your study area.
+
+---
+
+## Part C: Import Vector Data into PostGIS
+
+Run these commands from the `data` directory:
+
+```bash
+cd ~/Desktop/acads/Sem06/GNR629/project/data
+```
+
+### C1. Import Admin Boundaries (Countries)
+
+```bash
+shp2pgsql -s 4326 -W UTF-8 ne_10m_admin_0_countries/ne_10m_admin_0_countries.shp admin_countries | \
+    psql -h localhost -U gnr_user -d gnr629_project
+```
+*(Enter the password you set in step A1 when prompted)*
+
+### C2. Import State/Province Boundaries
+
+```bash
+shp2pgsql -s 4326 -W UTF-8 ne_10m_admin_1_states_provinces/ne_10m_admin_1_states_provinces.shp admin_states | \
+    psql -h localhost -U gnr_user -d gnr629_project
+```
+
+### C3. Import Populated Places (Cities)
+
+```bash
+shp2pgsql -s 4326 -W UTF-8 ne_10m_populated_places/ne_10m_populated_places.shp populated_places | \
+    psql -h localhost -U gnr_user -d gnr629_project
+```
+
+### C4. Import Urban Areas
+
+```bash
+shp2pgsql -s 4326 -W UTF-8 ne_10m_urban_areas/ne_10m_urban_areas.shp urban_areas | \
+    psql -h localhost -U gnr_user -d gnr629_project
+```
+
+### C5. Import Roads
+
+```bash
+shp2pgsql -s 4326 -W UTF-8 ne_10m_roads/ne_10m_roads.shp roads | \
+    psql -h localhost -U gnr_user -d gnr629_project
+```
+
+---
+
+## Part D: Create a Custom Layer (Your Own Data)
+
+This satisfies the requirement to "create your own layers." We'll create a CSV with points of interest and import it.
+
+### D1. Create a CSV file
+
+```bash
+cat > ~/Desktop/acads/Sem06/GNR629/project/data/custom_poi.csv << 'EOF'
+name,category,latitude,longitude
+Gateway of India,Monument,18.9220,72.8347
+Chhatrapati Shivaji Terminus,Railway Station,18.9398,72.8355
+Bandra-Worli Sea Link,Bridge,19.0300,72.8150
+IIT Bombay,University,19.1334,72.9133
+Haji Ali Dargah,Religious,18.9827,72.8089
+Marine Drive,Promenade,18.9432,72.8235
+Sanjay Gandhi National Park,Park,19.2147,72.9106
+Juhu Beach,Beach,19.0948,72.8267
+Elephanta Caves,Heritage,18.9633,72.9315
+Powai Lake,Lake,19.1273,72.9070
+Aarey Milk Colony,Green Zone,19.1500,72.8700
+SEEPZ,Industrial,19.1170,72.8880
+BKC,Business District,19.0590,72.8619
+Dharavi,Urban Settlement,19.0438,72.8534
+Mumbai Airport,Transport,19.0896,72.8656
+EOF
+```
+
+### D2. Import into PostGIS
+
+```bash
+psql -h localhost -U gnr_user -d gnr629_project << 'SQL'
+-- Create the table
+CREATE TABLE custom_poi (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100),
+    category VARCHAR(50),
+    latitude DOUBLE PRECISION,
+    longitude DOUBLE PRECISION
+);
+
+-- Import CSV
+\copy custom_poi(name, category, latitude, longitude) FROM '/home/mradul/Desktop/acads/Sem06/GNR629/project/data/custom_poi.csv' CSV HEADER;
+
+-- Add geometry column
+SELECT AddGeometryColumn('public', 'custom_poi', 'geom', 4326, 'POINT', 2);
+
+-- Populate geometry from lat/lon
+UPDATE custom_poi SET geom = ST_SetSRID(ST_MakePoint(longitude, latitude), 4326);
+
+-- Create spatial index for fast queries
+CREATE INDEX idx_custom_poi_geom ON custom_poi USING GIST(geom);
+
+-- Verify
+SELECT name, category, ST_AsText(geom) FROM custom_poi LIMIT 5;
+SQL
+```
+
+---
+
+## Part E: Verify All Data in PostGIS
+
+```bash
+psql -h localhost -U gnr_user -d gnr629_project << 'SQL'
+-- List all tables with row counts
+SELECT 
+    tablename,
+    (SELECT count(*) FROM pg_class WHERE relname = tablename) as rows
+FROM pg_tables 
+WHERE schemaname = 'public' 
+AND tablename NOT LIKE 'spatial_ref%';
+
+-- Check geometry types
+SELECT f_table_name, f_geometry_column, type, srid 
+FROM geometry_columns 
+WHERE f_table_schema = 'public';
+SQL
+```
+
+All tables should show `srid = 4326` (WGS 84 geographic coordinate system).
+
+---
+
+## Part F: Publish in GeoServer
+
+### F1. Create a Workspace
+
+1. Go to `http://localhost:8080/geoserver`
+2. Login (`admin` / `geoserver`)
+3. **Data** → **Workspaces** → **Add new workspace**
+   - **Name:** `gnr629`
+   - **Namespace URI:** `http://gnr629.iitb.ac.in`
+   - ✅ Check "Default Workspace"
+   - Click **Submit**
+
+### F2. Connect GeoServer to PostGIS
+
+1. **Data** → **Stores** → **Add new Store**
+2. Choose **PostGIS** (under Vector Data Sources)
+3. Fill in:
+
+   | Field | Value |
+   |---|---|
+   | Workspace | `gnr629` |
+   | Data Source Name | `postgis_gnr629` |
+   | Host | `localhost` |
+   | Port | `5432` |
+   | Database | `gnr629_project` |
+   | Schema | `public` |
+   | User | `gnr_user` |
+   | Password | `gnr629pass` *(your password)* |
+
+4. Click **Save**
+5. You'll see all your PostGIS tables listed — click **Publish** for each one:
+   - `admin_countries`
+   - `admin_states`
+   - `populated_places`
+   - `urban_areas`
+   - `roads`
+   - `custom_poi`
+
+6. For each layer, on the publish page:
+   - Verify **SRS** is `EPSG:4326`
+   - Click **Compute from data** under both "Bounding Boxes" sections
+   - Click **Save**
+
+### F3. Add the Raster Layer (DEM)
+
+1. **Data** → **Stores** → **Add new Store**
+2. Choose **GeoTIFF** (under Raster Data Sources)
+3. Fill in:
+   - **Workspace:** `gnr629`
+   - **Data Source Name:** `srtm_dem`
+   - **URL:** Browse to `file:///home/mradul/Desktop/acads/Sem06/GNR629/project/data/srtm_dem/srtm_54_08.tif`
+4. Click **Save** → **Publish**
+5. Set SRS to `EPSG:4326`, compute bounding boxes, **Save**
+
+### F4. Verify Layers
+
+1. Go to **Data** → **Layer Preview**
+2. Click **OpenLayers** next to any layer
+3. You should see your data rendered on a map! 🎉
+
+---
+
+## Summary Checklist
+
+After completing all steps above:
+
+- [x] PostGIS database created (`gnr629_project`)
+- [x] **Raster layer:** SRTM DEM (in GeoServer via GeoTIFF store)
+- [x] **Vector layers:** Countries, States, Cities, Urban Areas, Roads (in PostGIS → GeoServer)
+- [x] **Custom layer:** Mumbai POIs created from CSV (in PostGIS → GeoServer)
+- [x] All layers in **EPSG:4326** coordinate system
+- [x] **GeoServer ↔ PostGIS** connection established
+- [x] **Project goal:** Urban land use and infrastructure analysis of Mumbai
